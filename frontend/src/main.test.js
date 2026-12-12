@@ -1,5 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { renderRosterUI, isValidMatchResult, resolveHalUrl } from './main.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+    renderRosterUI, isValidMatchResult, resolveHalUrl,
+    transferCaptain, handleTransferCaptain
+} from './main.js';
 
 describe('HATEOAS UI Contract Tests (ua.cdu.edu.fotius.fspm.valorant)', () => {
     beforeEach(() => {
@@ -131,5 +134,117 @@ describe('resolveHalUrl (follow links, never rebuild routes)', () => {
         const out = resolveHalUrl('/api/v1/rosters/r-101/lock');
         expect(out.endsWith('/api/v1/rosters/r-101/lock')).toBe(true);
         expect(out).not.toBe('/api/v1/rosters/r-101/lock'); // something was prefixed
+    });
+});
+
+describe('Transfer captain (HATEOAS + API error handling)', () => {
+    const LINK = { href: '/api/v1/rosters/r-101/captain', method: 'PUT' };
+    const makeRoster = (links) => ({
+        id: 'r-101', captainId: 'p-001', mapName: 'Ascent', status: 'DRAFT',
+        members: [
+            { slot: 1, playerId: 'p-001', playerTag: 'ProGamer#EUW', agentKey: 'jett', roleType: 'CAPTAIN' },
+            { slot: 2, playerId: 'p-002', playerTag: 'Second#EUW', agentKey: 'sage', roleType: 'PLAYER' }
+        ],
+        _links: links
+    });
+    const fakeResponse = (status, body) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+        text: async () => JSON.stringify(body)
+    });
+
+    beforeEach(() => {
+        document.body.innerHTML = `
+            <div id="auth-box"></div>
+            <div id="roster-header"></div>
+            <div id="agents-grid"></div>
+            <div id="hateoas-actions"></div>
+            <div id="match-result-card"></div>
+        `;
+        localStorage.clear();
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        localStorage.clear();
+    });
+
+    it('GIVEN roster WITH _links.transfer_captain THEN renders button and lists only non-captain players', () => {
+        renderRosterUI(makeRoster({ transfer_captain: LINK }));
+        expect(document.getElementById('transfer-captain-btn')).not.toBeNull();
+        const options = Array.from(document.querySelectorAll('#transfer-captain-select option')).map(o => o.value);
+        expect(options).toEqual(['p-002']);
+    });
+
+    it('GIVEN roster WITHOUT _links.transfer_captain THEN does NOT render transfer button', () => {
+        renderRosterUI(makeRoster({ self: { href: '/api/v1/rosters/r-101', method: 'GET' } }));
+        expect(document.getElementById('transfer-captain-btn')).toBeNull();
+    });
+
+    it('GIVEN 200 OK THEN sends PUT with X-Player-Id and newCaptainId and reports success', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(fakeResponse(200, {}));
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await transferCaptain(LINK, 'p-002');
+
+        expect(result.ok).toBe(true);
+        const [url, options] = fetchMock.mock.calls[0];
+        expect(url.endsWith('/api/v1/rosters/r-101/captain')).toBe(true);
+        expect(options.method).toBe('PUT');
+        expect(options.headers['X-Player-Id']).toBe('p-001');
+        expect(JSON.parse(options.body)).toEqual({ newCaptainId: 'p-002' });
+    });
+
+    it.each([
+        [400, 'INVALID_PLAYER', 'Player is not a member of this roster'],
+        [403, 'FORBIDDEN_NOT_CAPTAIN', 'Only the captain can transfer'],
+        [409, 'ROSTER_NOT_DRAFT', 'Roster is locked']
+    ])('GIVEN API error %i THEN returns ok=false with status and server message', async (status, code, message) => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fakeResponse(status, { code, message })));
+
+        const result = await transferCaptain(LINK, 'p-002');
+
+        expect(result.ok).toBe(false);
+        expect(result.status).toBe(status);
+        expect(result.message).toContain(message);
+    });
+
+    it('GIVEN network failure THEN returns ok=false without throwing', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+        const result = await transferCaptain(LINK, 'p-002');
+        expect(result.ok).toBe(false);
+        expect(result.message).toContain('offline');
+    });
+
+    it('GIVEN successful transfer THEN Re-GETs roster and the transfer button disappears (new _links)', async () => {
+        localStorage.setItem('jwt_token', 'jwt-test');
+        const afterTransfer = makeRoster({ self: { href: '/api/v1/rosters/r-101', method: 'GET' } });
+        afterTransfer.captainId = 'p-002';
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce(fakeResponse(200, {}))          // PUT /captain
+            .mockResolvedValueOnce(fakeResponse(200, afterTransfer)); // GET /rosters/r-101
+        vi.stubGlobal('fetch', fetchMock);
+
+        renderRosterUI(makeRoster({ transfer_captain: LINK }));
+        expect(document.getElementById('transfer-captain-btn')).not.toBeNull();
+
+        const result = await handleTransferCaptain(LINK, 'p-002');
+
+        expect(result.ok).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1][0].endsWith('/api/v1/rosters/r-101')).toBe(true);
+        expect(document.getElementById('transfer-captain-btn')).toBeNull();
+    });
+
+    it('GIVEN 403 on transfer THEN shows error card and does NOT Re-GET', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(fakeResponse(403, { code: 'FORBIDDEN_NOT_CAPTAIN', message: 'Not captain' }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await handleTransferCaptain(LINK, 'p-002');
+
+        expect(result.ok).toBe(false);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(document.getElementById('match-result-card').textContent).toContain('Transfer Failed');
     });
 });

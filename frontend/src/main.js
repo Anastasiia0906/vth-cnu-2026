@@ -368,8 +368,113 @@ export function renderRosterUI(roster, reason = 'unknown') {
         btn.onclick = () => unarchiveRoster();
         actionsBox.appendChild(btn);
     }
+    
+    if (roster._links && roster._links.transfer_captain) {
+        const candidates = members.filter(m => m.playerId !== roster.captainId);
+        if (candidates.length > 0) {
+            const wrap = document.createElement('div');
+            wrap.id = 'transfer-captain-box';
+            wrap.className = 'flex items-center space-x-2';
+
+            const select = document.createElement('select');
+            select.id = 'transfer-captain-select';
+            select.className = 'bg-valodark text-gray-200 font-mono text-xs border border-gray-700 rounded px-2 py-1.5';
+            for (const m of candidates) {
+                const opt = document.createElement('option');
+                opt.value = m.playerId;
+                opt.textContent = m.playerTag || m.playerId;
+                select.appendChild(opt);
+            }
+
+            const btn = document.createElement('button');
+            btn.id = 'transfer-captain-btn';
+            btn.className = 'bg-purple-600 hover:bg-purple-700 text-white font-teko text-lg tracking-wider px-4 py-1.5 clip-button uppercase';
+            btn.textContent = 'TRANSFER CAPTAIN';
+            btn.onclick = () => handleTransferCaptain(roster._links.transfer_captain, select.value);
+
+            wrap.appendChild(select);
+            wrap.appendChild(btn);
+            actionsBox.appendChild(wrap);
+        }
+    }
 }
 
+function extractErrorMessage(body, fallback) {
+    return body?.message || body?._embedded?.errors?.[0]?.message || fallback;
+}
+
+export function describeTransferError(status, serverMessage) {
+    switch (status) {
+        case 400: return `Invalid request: ${serverMessage || 'check the selected player'}`;
+        case 403: return `Forbidden: only the current captain can transfer the captaincy. ${serverMessage || ''}`.trim();
+        case 409: return `Conflict: roster is LOCKED or ARCHIVED, captain cannot be changed. ${serverMessage || ''}`.trim();
+        default: return serverMessage || `Unexpected error (HTTP ${status})`;
+    }
+}
+
+// Calls the server-published transfer_captain link. Never throws on HTTP errors:
+// returns { ok: true } or { ok: false, status, message }.
+export async function transferCaptain(link, newCaptainId) {
+    const token = localStorage.getItem('jwt_token') || 'mock-jwt-token';
+    try {
+        const res = await apiFetch(resolveHalUrl(link.href), {
+            method: link.method,
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Player-Id': CURRENT_USER_ID,
+                'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify({ newCaptainId })
+        });
+        if (res.ok) return { ok: true, status: res.status };
+
+        let body = null;
+        try { body = await res.json(); } catch { body = null; }
+        const message = describeTransferError(res.status, extractErrorMessage(body, ''));
+        return { ok: false, status: res.status, message };
+    } catch (e) {
+        return { ok: false, status: 0, message: e.message || 'Network error' };
+    }
+}
+
+function showActionMessage(kind, title, text) {
+    const card = document.getElementById('match-result-card');
+    if (!card) return;
+    const color = kind === 'success' ? 'emerald' : 'red';
+    card.innerHTML = `
+        <div class="p-4 bg-${color}-950/80 border border-${color}-500/60 rounded clip-card">
+            <span class="font-teko text-xl text-${color}-300 uppercase">${title}</span>
+            <div class="text-xs font-mono text-gray-300 mt-1">${text}</div>
+        </div>
+    `;
+}
+
+export async function handleTransferCaptain(link, newCaptainId) {
+    if (!newCaptainId) {
+        showActionMessage('error', 'Transfer Failed', 'Select a player first.');
+        return { ok: false, status: 400 };
+    }
+
+    if (ROSTER_SERVICE === 'mock') {
+        currentRoster.captainId = newCaptainId;
+        currentRoster.members = (currentRoster.members || []).map(m => ({
+            ...m,
+            roleType: m.playerId === newCaptainId ? 'CAPTAIN' : 'PLAYER'
+        }));
+        currentRoster._links = mockServerLinks(currentRoster);
+        renderRosterUI(currentRoster);
+        return { ok: true, status: 200 };
+    }
+
+    const result = await transferCaptain(link, newCaptainId);
+    if (result.ok) {
+        showActionMessage('success', 'Captain Transferred', `New captain: ${newCaptainId}`);
+        await loadRoster(); // Re-GET: fresh _links decide which buttons the current user still sees
+    } else {
+        showActionMessage('error', 'Transfer Failed', result.message);
+    }
+    return result;
+}
 function renderAgentCatalog() {
     const catalogGrid = document.getElementById('catalog-grid');
     if (!catalogGrid) return;
