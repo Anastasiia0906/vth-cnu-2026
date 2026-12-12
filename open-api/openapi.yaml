@@ -31,6 +31,25 @@ paths:
               schema:
                 $ref: '#/components/schemas/LoginResponse'
 
+  /api/v1/health:
+    get:
+      summary: Liveness and readiness probe (public, no JWT required)
+      description: Implemented by all three services. Services with a database run SELECT 1 and report 503 if it fails.
+      tags: [Health]
+      responses:
+        '200':
+          description: Service is up
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Service is running but its database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
   /api/v1/rosters:
     post:
       summary: Create a new tactical roster for a map
@@ -426,6 +445,21 @@ components:
           type: integer
         tierStatus:
           type: string
+
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [UP, DOWN]
+          example: UP
+        service:
+          type: string
+          example: roster-service
+        database:
+          type: string
+          enum: [UP, DOWN]
+          description: Present only for services that own a database
 
     RankCalculationRequest:
       type: object
