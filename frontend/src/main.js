@@ -69,18 +69,13 @@ export function prewarmCloudServices() {
     // Warmup the cloud services by calling their health endpoints
     // This is a fire-and-forget call, so we don't need to wait for it
     if (ROSTER_SERVICE && ROSTER_SERVICE !== 'mock') {
-        fetch(`${ROSTER_SERVICE}/health`).catch(() => {});
+        fetch(`${ROSTER_SERVICE}/api/v1/health`).catch(() => {});
     }
     if (ANALYTICS_SERVICE && ANALYTICS_SERVICE !== 'mock') {
-        fetch(`${ANALYTICS_SERVICE}/health`).catch(() => {});
+        fetch(`${ANALYTICS_SERVICE}/api/v1/health`).catch(() => {});
     }
 }
 
-// Mock backend ONLY (used when ROSTER_SERVICE === 'mock'). Mirrors
-// RosterController.toHalResponse(): given a roster's current state, it returns the
-// _links the real server *would* return. Action handlers read currentRoster._links
-// in mock mode exactly as they do against the live backend, so the client logic is
-// identical in both modes and this is the single place mock hrefs are defined.
 function mockServerLinks(roster) {
     const id = roster.id;
     const links = { self: { href: `/api/v1/rosters/${id}`, method: 'GET' } };
