@@ -14,16 +14,6 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Mono;
 import ua.cdu.edu.fotius.fspm.valorant.roster.application.JwtTokenService;
 
-/**
- * Authenticates incoming API requests by validating the {@code Authorization: Bearer <token>} header.
- *
- * <p>The login endpoint ({@code POST /api/v1/auth/login}) is intentionally excluded — it is how
- * clients obtain a token, so it must be publicly accessible.</p>
- *
- * <p>Token validation is stateless: the filter checks the token prefix
- * ({@code jwt-token-for-}) via {@link JwtTokenService}. No database lookup, no signing keys,
- * nothing secret is stored or committed.</p>
- */
 @Filter(patterns = "/api/v1/**")
 @Singleton
 public class JwtAuthenticationFilter implements HttpServerFilter {
@@ -31,6 +21,7 @@ public class JwtAuthenticationFilter implements HttpServerFilter {
     private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
 
     private static final String LOGIN_PATH = "/api/v1/auth/login";
+    private static final String HEALTH_PATH = "/api/v1/health";
     private static final String AUTH_HEADER = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
 
@@ -46,18 +37,15 @@ public class JwtAuthenticationFilter implements HttpServerFilter {
             HttpRequest<?> request,
             ServerFilterChain chain) {
 
-        // Login is public — clients need this endpoint to obtain a token
-        if (request.getPath().equals(LOGIN_PATH)) {
+        String path = request.getPath();
+        if (path.equals(LOGIN_PATH) || path.equals(HEALTH_PATH)) {
             return chain.proceed(request);
         }
 
-        // Every other /api/v1/** route requires a valid Bearer token.
-        // The frontend's mock fallback must never reach a live backend —
-        // in normal operation login issues a real "jwt-token-for-<tag>" token first.
         String authHeader = request.getHeaders().get(AUTH_HEADER);
 
         if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
-            log.warn("Auth filter - missing/invalid Authorization header for {}", request.getPath());
+            log.warn("Auth filter - missing/invalid Authorization header for {}", path);
             return Mono.just(HttpResponse.unauthorized()
                     .body(new RosterController.ErrorDto("MISSING_TOKEN",
                             "Authorization header with Bearer token is required")));
@@ -66,14 +54,13 @@ public class JwtAuthenticationFilter implements HttpServerFilter {
         String token = authHeader.substring(BEARER_PREFIX.length());
 
         if (!tokenService.isValidToken(token)) {
-            log.warn("Auth filter - invalid token for {}", request.getPath());
+            log.warn("Auth filter - invalid token for {}", path);
             return Mono.just(HttpResponse.unauthorized()
                     .body(new RosterController.ErrorDto("INVALID_TOKEN",
                             "Token is invalid or expired")));
         }
 
-        log.info("Auth filter - authenticated: {} {}", request.getMethod(), request.getPath());
-        // Token is valid — proceed to the controller
+        log.info("Auth filter - authenticated: {} {}", request.getMethod(), path);
         return chain.proceed(request);
     }
 }
